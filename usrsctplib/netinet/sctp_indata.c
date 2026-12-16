@@ -1812,6 +1812,7 @@ sctp_process_a_data_chunk(struct sctp_tcb *stcb, struct sctp_association *asoc,
 	if (SCTP_TSN_GE(asoc->cumulative_tsn, tsn)) {
 		/* It is a duplicate */
 		SCTP_STAT_INCR(sctps_recvdupdata);
+		asoc->duplicate_tsns_received++;
 		if (asoc->numduptsns < SCTP_MAX_DUP_TSNS) {
 			/* Record a dup for the next outbound sack */
 			asoc->dup_tsns[asoc->numduptsns] = tsn;
@@ -1840,6 +1841,7 @@ sctp_process_a_data_chunk(struct sctp_tcb *stcb, struct sctp_association *asoc,
 	if (SCTP_IS_TSN_PRESENT(asoc->mapping_array, gap) ||
 	    SCTP_IS_TSN_PRESENT(asoc->nr_mapping_array, gap)) {
 		SCTP_STAT_INCR(sctps_recvdupdata);
+		asoc->duplicate_tsns_received++;
 		if (asoc->numduptsns < SCTP_MAX_DUP_TSNS) {
 			/* Record a dup for the next outbound sack */
 			asoc->dup_tsns[asoc->numduptsns] = tsn;
@@ -4299,6 +4301,24 @@ sctp_express_handle_sack(struct sctp_tcb *stcb, uint32_t cumack,
 	if (asoc->peers_rwnd > old_rwnd) {
 		win_probe_recovery = 1;
 	}
+	/*
+	 * The cumulative ack moved (an unchanged one returned or jumped to
+	 * again: above), so restart T3 like sctp_handle_sack() does: stop it
+	 * here, and the loop below starts it again where data is in flight.
+	 */
+	if (asoc->sctp_cmt_on_off > 0) {
+		TAILQ_FOREACH(net, &asoc->nets, sctp_next) {
+			if (net->new_pseudo_cumack)
+				sctp_timer_stop(SCTP_TIMER_TYPE_SEND, stcb->sctp_ep,
+				                stcb, net,
+				                SCTP_FROM_SCTP_INDATA + SCTP_LOC_31);
+		}
+	} else {
+		TAILQ_FOREACH(net, &asoc->nets, sctp_next) {
+			sctp_timer_stop(SCTP_TIMER_TYPE_SEND, stcb->sctp_ep,
+			                stcb, net, SCTP_FROM_SCTP_INDATA + SCTP_LOC_32);
+		}
+	}
 	/* Now assure a timer where data is queued at */
 again:
 	j = 0;
@@ -4524,6 +4544,14 @@ sctp_handle_sack(struct mbuf *m, int offset_seg, int offset_dup,
 	/* CMT DAC algo */
 	this_sack_lowest_newack = 0;
 	SCTP_STAT_INCR(sctps_slowpath_sack);
+	/*
+	 * Only SACKs with gap blocks: the slow path also takes those without
+	 * any, whenever PR-SCTP chunks are outstanding or an earlier SACK had
+	 * gaps, and the express path never takes one with gap blocks.
+	 */
+	if ((num_seg > 0) || (num_nr_seg > 0)) {
+		stcb->asoc.gap_sacks++;
+	}
 	last_tsn = cum_ack;
 	cmt_dac_flag = flags & SCTP_SACK_CMT_DAC;
 #ifdef SCTP_ASOCLOG_OF_TSNS
